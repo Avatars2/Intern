@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 
 const STATES = ["To do", "In progress", "Done"];
+const SAMPLE_TITLES = ["Draft landing page", "Review copy", "Draft landing page"];
 
 const STATUS_CLASS = {
   "To do": "status-todo",
@@ -20,12 +21,14 @@ function formatTime(iso) {
 export default function App() {
   const [tasks, setTasks] = useState([]);
   const [title, setTitle] = useState("");
+  const [statusFilter, setStatusFilter] = useState("All");
   const [reversed, setReversed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [savingId, setSavingId] = useState(null);
   const [error, setError] = useState("");
   const [failedRetry, setFailedRetry] = useState(null);
+  const [conflict, setConflict] = useState(null);
 
   async function loadTasks() {
     setLoading(true);
@@ -66,25 +69,84 @@ export default function App() {
     }
   }
 
-  async function handleStatusChange(id, status) {
+  async function handleSeedSamples() {
+    setError("");
+    setSubmitting(true);
+    try {
+      const created = [];
+      for (const sampleTitle of SAMPLE_TITLES) {
+        const res = await fetch("/tasks", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ title: sampleTitle }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || `Error ${res.status}`);
+        created.push(data);
+      }
+      setTasks((prev) => [...prev, ...created]);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleStatusChange(id, nextStatus, overrideVersion) {
+    const existing = tasks.find((t) => t.id === id);
+    const versionToSend = overrideVersion ?? existing?.version;
+
     setError("");
     setFailedRetry(null);
     setSavingId(id);
+
     try {
       const res = await fetch(`/tasks/${id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status }),
+        body: JSON.stringify({ status: nextStatus, version: versionToSend }),
       });
       const data = await res.json();
+
+      if (res.status === 409 && data.current) {
+        setConflict({
+          id,
+          attemptedStatus: nextStatus,
+          attemptedVersion: versionToSend,
+          current: data.current,
+        });
+        return;
+      }
+
       if (!res.ok) throw new Error(data.error || `Error ${res.status}`);
+
       setTasks((prev) => prev.map((t) => (t.id === id ? data : t)));
+      if (conflict?.id === id) {
+        setConflict(null);
+      }
     } catch (err) {
-      setError(`Could not update task #${id} to "${status}": ${err.message}. Kept last saved status.`);
-      setFailedRetry({ id, status });
+      setError(
+        `Could not update task #${id} to "${nextStatus}": ${err.message}. Kept last saved status.`
+      );
+      setFailedRetry({ id, status: nextStatus, version: versionToSend });
     } finally {
       setSavingId(null);
     }
+  }
+
+  function handleAcceptServerRow() {
+    if (!conflict) return;
+    setTasks((prev) =>
+      prev.map((t) => (t.id === conflict.id ? conflict.current : t))
+    );
+    setConflict(null);
+  }
+
+  async function handleOverwriteWithChoice() {
+    if (!conflict) return;
+    const { id, attemptedStatus, current } = conflict;
+    setTasks((prev) => prev.map((t) => (t.id === id ? current : t)));
+    await handleStatusChange(id, attemptedStatus, current.version);
   }
 
   async function handleDelete(id) {
@@ -97,6 +159,9 @@ export default function App() {
         throw new Error(data.error || `Error ${res.status}`);
       }
       setTasks((prev) => prev.filter((t) => t.id !== id));
+      if (conflict?.id === id) {
+        setConflict(null);
+      }
     } catch (err) {
       setError(err.message);
     } finally {
@@ -104,7 +169,12 @@ export default function App() {
     }
   }
 
-  const visibleTasks = reversed ? [...tasks].reverse() : tasks;
+  const filteredTasks =
+    statusFilter === "All"
+      ? tasks
+      : tasks.filter((t) => t.status === statusFilter);
+  const visibleTasks = reversed ? [...filteredTasks].reverse() : filteredTasks;
+
   const counts = {
     total: tasks.length,
     todo: tasks.filter((t) => t.status === "To do").length,
@@ -116,16 +186,19 @@ export default function App() {
     <main className="board-shell">
       <header className="board-header">
         <div>
-          <p className="eyebrow">Full Stack • Day 001 • Record Identity</p>
+          <p className="eyebrow">Full Stack • Day 002 • Durable SQLite &amp; Versioning</p>
           <h1 className="board-title">Task Board</h1>
           <p className="board-subtitle">
-            Every card is tracked by its SQLite database ID across UI, API, and storage.
+            Backed by SQLite WAL + STRICT tables with optimistic version guards to stop lost updates.
           </p>
         </div>
 
-        <span className="order-pill">
-          View: {reversed ? "Reversed (Newest ID first)" : "Normal (Oldest ID first)"}
-        </span>
+        <div className="header-pills">
+          <span className="order-pill">WAL · STRICT · v#</span>
+          <span className="order-pill">
+            {reversed ? "Newest ID first" : "Oldest ID first"}
+          </span>
+        </div>
       </header>
 
       <section className="stats-grid" aria-label="Task summary">
@@ -170,6 +243,62 @@ export default function App() {
         </button>
       </form>
 
+      <div className="filter-bar" role="tablist" aria-label="Filter tasks by status">
+        {["All", ...STATES].map((state) => (
+          <button
+            key={state}
+            type="button"
+            role="tab"
+            aria-selected={statusFilter === state}
+            className={`filter-chip ${statusFilter === state ? "active" : ""}`}
+            onClick={() => setStatusFilter(state)}
+          >
+            {state}
+          </button>
+        ))}
+      </div>
+
+      {conflict && (
+        <section className="conflict-banner" role="alert" aria-live="assertive">
+          <div className="conflict-header">
+            <span className="conflict-badge">409 Conflict</span>
+            <strong>
+              Task #{conflict.id} (&ldquo;{conflict.current.title}&rdquo;) changed in another tab
+            </strong>
+          </div>
+          <p className="conflict-detail">
+            You tried to move from <code>v{conflict.attemptedVersion}</code> to{" "}
+            <strong>{conflict.attemptedStatus}</strong>, but SQLite already saved{" "}
+            <strong>{conflict.current.status}</strong> at <code>v{conflict.current.version}</code>.
+          </p>
+          <div className="conflict-actions">
+            <button
+              className="btn btn-primary"
+              type="button"
+              onClick={handleAcceptServerRow}
+            >
+              Keep Latest ({conflict.current.status} · v{conflict.current.version})
+            </button>
+            <button
+              className="btn btn-secondary"
+              type="button"
+              disabled={savingId === conflict.id}
+              onClick={handleOverwriteWithChoice}
+            >
+              Overwrite as {conflict.attemptedStatus} (v{conflict.current.version} → v
+              {conflict.current.version + 1})
+            </button>
+            <button
+              className="btn btn-secondary"
+              type="button"
+              onClick={() => setConflict(null)}
+            >
+              Dismiss
+            </button>
+          </div>
+        </section>
+      )}
+
       {error && (
         <div className="alert-banner" role="alert">
           <span>{error}</span>
@@ -178,7 +307,13 @@ export default function App() {
               <button
                 className="btn btn-primary"
                 type="button"
-                onClick={() => handleStatusChange(failedRetry.id, failedRetry.status)}
+                onClick={() =>
+                  handleStatusChange(
+                    failedRetry.id,
+                    failedRetry.status,
+                    failedRetry.version
+                  )
+                }
               >
                 Retry
               </button>
@@ -201,16 +336,44 @@ export default function App() {
         <div className="empty-state">Loading tasks from SQLite...</div>
       ) : visibleTasks.length === 0 ? (
         <div className="empty-state">
-          No tasks in the database yet. Add <strong>Draft landing page</strong> above to start.
+          {tasks.length === 0 ? (
+            <>
+              <p>
+                No tasks in the database yet. Add <strong>Draft landing page</strong> above or
+                seed the 3 sample tasks to test duplicate titles and versions.
+              </p>
+              <button
+                className="btn btn-primary empty-seed-btn"
+                type="button"
+                disabled={submitting}
+                onClick={handleSeedSamples}
+              >
+                {submitting ? "Seeding..." : "Seed 3 Sample Tasks"}
+              </button>
+            </>
+          ) : (
+            <p>
+              No tasks match the <strong>{statusFilter}</strong> filter.
+            </p>
+          )}
         </div>
       ) : (
         <ul className="task-list">
           {visibleTasks.map((t) => {
             const busy = savingId === t.id;
+            const isConflicted = conflict?.id === t.id;
             return (
-              <li className="task-card" key={t.id}>
+              <li
+                className={`task-card ${isConflicted ? "task-card-conflict" : ""}`}
+                key={t.id}
+              >
                 <div className="task-main">
-                  <span className="task-id">ID #{t.id}</span>
+                  <div className="task-badges">
+                    <span className="task-id">ID #{t.id}</span>
+                    <span className="task-version" title="Optimistic lock version">
+                      v{t.version ?? 1}
+                    </span>
+                  </div>
                   <div>
                     <h2 className="task-title">{t.title}</h2>
                     <div className="task-meta" title={t.created_at}>

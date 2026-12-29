@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { createApp } from "./server.js";
 
 function listenTemp(app) {
@@ -14,7 +15,7 @@ function listenTemp(app) {
   });
 }
 
-test("API test plan and persistence across restarts", async () => {
+test("API test plan: persistence, optimistic version conflicts (409), duplicate ID, and validation", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "task-board-"));
   const dbFile = path.join(dir, "tasks.db");
 
@@ -22,7 +23,7 @@ test("API test plan and persistence across restarts", async () => {
   let { server, baseUrl } = await listenTemp(app);
 
   try {
-    // 1. POST the same title twice -> 201 twice, two different IDs
+    // 1. POST the same title twice -> 201 twice, two different IDs, both at version 1
     const r1 = await fetch(`${baseUrl}/tasks`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -30,6 +31,7 @@ test("API test plan and persistence across restarts", async () => {
     });
     assert.equal(r1.status, 201);
     const t1 = await r1.json();
+    assert.equal(t1.version, 1);
 
     const r2 = await fetch(`${baseUrl}/tasks`, {
       method: "POST",
@@ -39,42 +41,65 @@ test("API test plan and persistence across restarts", async () => {
     assert.equal(r2.status, 201);
     const t2 = await r2.json();
     assert.notEqual(t1.id, t2.id);
+    assert.equal(t2.version, 1);
 
-    // 2. POST a title of spaces -> 400, no new row
+    // 2. Duplicate explicit ID -> 409, first row unchanged
+    const rDupId = await fetch(`${baseUrl}/tasks`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: t1.id, title: "Other title" }),
+    });
+    assert.equal(rDupId.status, 409);
+    const dupBody = await rDupId.json();
+    assert.equal(dupBody.current.title, "Draft landing page");
+
+    // 3. POST title of spaces, tabs, or newlines -> 400, no new row
     const rBlank = await fetch(`${baseUrl}/tasks`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ title: "   " }),
+      body: JSON.stringify({ title: " \t\n " }),
     });
     assert.equal(rBlank.status, 400);
 
-    // 3. PATCH status "Later" -> 400, row unchanged
+    // 4. PATCH status "Later" -> 400, row unchanged
     const rBadStatus = await fetch(`${baseUrl}/tasks/${t2.id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ status: "Later" }),
+      body: JSON.stringify({ status: "Later", version: 1 }),
     });
     assert.equal(rBadStatus.status, 400);
 
-    // 4. PATCH ID 99 -> 404
+    // 5. PATCH ID 99 -> 404
     const rMissing = await fetch(`${baseUrl}/tasks/99`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ status: "Done" }),
+      body: JSON.stringify({ status: "Done", version: 1 }),
     });
     assert.equal(rMissing.status, 404);
 
-    // Update only t2 by ID; t1 with same title stays "To do"
-    const rPatch = await fetch(`${baseUrl}/tasks/${t2.id}`, {
+    // 6. Two PATCH requests carrying version 1 -> 200 (version 2), then 409 with current row
+    const rPatch1 = await fetch(`${baseUrl}/tasks/${t2.id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ status: "Done" }),
+      body: JSON.stringify({ status: "In progress", version: 1 }),
     });
-    assert.equal(rPatch.status, 200);
-    const patched = await rPatch.json();
-    assert.equal(patched.status, "Done");
+    assert.equal(rPatch1.status, 200);
+    const patched = await rPatch1.json();
+    assert.equal(patched.status, "In progress");
+    assert.equal(patched.version, 2);
 
-    // 5. Restart the server, then GET -> same tasks
+    const rStale = await fetch(`${baseUrl}/tasks/${t2.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status: "Done", version: 1 }),
+    });
+    assert.equal(rStale.status, 409);
+    const staleBody = await rStale.json();
+    assert.equal(staleBody.current.id, t2.id);
+    assert.equal(staleBody.current.status, "In progress");
+    assert.equal(staleBody.current.version, 2);
+
+    // 7. Restart the server, then GET -> same tasks and versions survive
     await new Promise((resolve) => server.close(resolve));
     app.locals.db.close();
 
@@ -86,7 +111,8 @@ test("API test plan and persistence across restarts", async () => {
     const list = await rList.json();
     assert.equal(list.length, 2);
     assert.equal(list.find((t) => t.id === t1.id).status, "To do");
-    assert.equal(list.find((t) => t.id === t2.id).status, "Done");
+    assert.equal(list.find((t) => t.id === t2.id).status, "In progress");
+    assert.equal(list.find((t) => t.id === t2.id).version, 2);
 
     // Delete t2 -> 204, deleting again -> 404, new task does not reuse deleted ID
     const rDel = await fetch(`${baseUrl}/tasks/${t2.id}`, { method: "DELETE" });
@@ -103,6 +129,33 @@ test("API test plan and persistence across restarts", async () => {
     const t3 = await r3.json();
     assert.ok(t3.id > t2.id);
   } finally {
+    await new Promise((resolve) => server.close(resolve));
+    app.locals.db.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("API returns 503 with Retry-After when writer lock hits SQLITE_BUSY", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "task-busy-"));
+  const dbFile = path.join(dir, "tasks.db");
+
+  const app = createApp(dbFile);
+  app.locals.db.exec("PRAGMA busy_timeout = 0;");
+  const { server, baseUrl } = await listenTemp(app);
+  const locker = new DatabaseSync(dbFile);
+
+  try {
+    locker.exec("BEGIN IMMEDIATE");
+    const rBusy = await fetch(`${baseUrl}/tasks`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title: "Blocked write" }),
+    });
+    assert.equal(rBusy.status, 503);
+    assert.equal(rBusy.headers.get("retry-after"), "1");
+    locker.exec("ROLLBACK");
+  } finally {
+    locker.close();
     await new Promise((resolve) => server.close(resolve));
     app.locals.db.close();
     fs.rmSync(dir, { recursive: true, force: true });

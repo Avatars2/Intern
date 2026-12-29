@@ -1,34 +1,43 @@
 import express from "express";
-import { DatabaseSync } from "node:sqlite";
 import { STATES } from "./contract.js";
+import { openStore } from "./store.js";
+
+function isBusyError(err) {
+  return (
+    err?.errcode === 5 ||
+    err?.code === "SQLITE_BUSY" ||
+    String(err?.message || "").includes("SQLITE_BUSY")
+  );
+}
+
+function sendDbError(res, err) {
+  if (isBusyError(err)) {
+    res.set("Retry-After", "1");
+    return res.status(503).json({
+      error: "Database is busy; please retry shortly.",
+      retryAfterSeconds: 1,
+    });
+  }
+  return res.status(500).json({ error: "Server error" });
+}
 
 /**
- * Create an Express app backed by a SQLite database file.
+ * Create an Express app backed by the SQLite task store.
  */
 export function createApp(file = "tasks.db") {
-  const db = new DatabaseSync(file);
-
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS tasks (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      title TEXT NOT NULL CHECK (length(trim(title)) > 0),
-      status TEXT NOT NULL CHECK (status IN ('To do', 'In progress', 'Done')),
-      created_at TEXT NOT NULL
-    )
-  `);
+  const store = openStore(file);
 
   const app = express();
-  app.locals.db = db;
+  app.locals.db = store.db;
+  app.locals.store = store;
   app.use(express.json());
 
   app.get("/tasks", (_req, res) => {
     try {
-      const rows = db
-        .prepare("SELECT id, title, status, created_at FROM tasks ORDER BY id ASC")
-        .all();
+      const rows = store.all.all();
       res.status(200).json(rows);
-    } catch {
-      res.status(500).json({ error: "Server error" });
+    } catch (err) {
+      sendDbError(res, err);
     }
   });
 
@@ -38,22 +47,40 @@ export function createApp(file = "tasks.db") {
       return res.status(400).json({ error: "Title is required" });
     }
 
+    const hasExplicitId = req.body?.id !== undefined;
+    const explicitId = Number(req.body?.id);
+    if (hasExplicitId && (!Number.isInteger(explicitId) || explicitId <= 0)) {
+      return res.status(400).json({ error: "ID must be a positive integer" });
+    }
+
     const status = "To do";
     const createdAt = new Date().toISOString();
 
     try {
-      const row = db
-        .prepare("INSERT INTO tasks (title, status, created_at) VALUES (?, ?, ?) RETURNING *")
-        .get(title, status, createdAt);
-      res.status(201).json(row);
-    } catch {
-      res.status(500).json({ error: "Server error" });
+      if (hasExplicitId) {
+        store.add.run(explicitId, title, status, createdAt);
+        const row = store.byId.get(explicitId);
+        return res.status(201).json(row);
+      }
+
+      const row = store.create.get(title, status, createdAt);
+      return res.status(201).json(row);
+    } catch (err) {
+      if (err?.errcode === 1555) {
+        const current = store.byId.get(explicitId);
+        return res.status(409).json({
+          error: `Task ID #${explicitId} already exists`,
+          current,
+        });
+      }
+      return sendDbError(res, err);
     }
   });
 
   app.patch("/tasks/:id", (req, res) => {
     const id = Number(req.params.id);
     const status = req.body?.status;
+    const version = Number(req.body?.version);
 
     if (!STATES.includes(status)) {
       return res.status(400).json({ error: "Invalid status" });
@@ -61,17 +88,27 @@ export function createApp(file = "tasks.db") {
     if (!Number.isInteger(id) || id <= 0) {
       return res.status(404).json({ error: "Task not found" });
     }
+    if (!Number.isInteger(version) || version < 1) {
+      return res.status(400).json({ error: "Valid version is required" });
+    }
 
     try {
-      const row = db
-        .prepare("UPDATE tasks SET status = ? WHERE id = ? RETURNING *")
-        .get(status, id);
-      if (!row) {
-        return res.status(404).json({ error: "Task not found" });
+      const result = store.move.run(status, id, version);
+      if (result.changes === 0) {
+        const current = store.byId.get(id);
+        if (!current) {
+          return res.status(404).json({ error: "Task not found" });
+        }
+        return res.status(409).json({
+          error: `Stale version ${version}: task #${id} is already at version ${current.version}`,
+          current,
+        });
       }
-      res.status(200).json(row);
-    } catch {
-      res.status(500).json({ error: "Server error" });
+
+      const updated = store.byId.get(id);
+      return res.status(200).json(updated);
+    } catch (err) {
+      return sendDbError(res, err);
     }
   });
 
@@ -82,13 +119,13 @@ export function createApp(file = "tasks.db") {
     }
 
     try {
-      const result = db.prepare("DELETE FROM tasks WHERE id = ?").run(id);
+      const result = store.remove.run(id);
       if (result.changes === 0) {
         return res.status(404).json({ error: "Task not found" });
       }
-      res.status(204).end();
-    } catch {
-      res.status(500).json({ error: "Server error" });
+      return res.status(204).end();
+    } catch (err) {
+      return sendDbError(res, err);
     }
   });
 
