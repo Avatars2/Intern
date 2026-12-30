@@ -1,4 +1,4 @@
-# Task Board — Day 002 (Full Stack)
+# Task Board — Day 003 (Full Stack)
 
 A full-stack Task Board backed by **SQLite** (`node:sqlite`), **Express**, and **React + Vite**. It persists tasks durably on disk using WAL mode, `STRICT` tables, `CHECK` constraints, prepared statements, and optimistic version-based concurrency control (`version`) to prevent lost updates across tabs.
 
@@ -128,6 +128,7 @@ Test coverage across the 3 test files (9 tests total):
 | Method & Path | Request Body | Success | Error Responses |
 | --- | --- | --- | --- |
 | `GET /tasks` | — | `200` Task array (`ORDER BY id ASC`) | `503` (`SQLITE_BUSY`), `500` |
+| `GET /tasks/:id` | — | `200` Exact task by stored ID | `404` missing task, `503` |
 | `POST /tasks` | `{ "title": string, "id"?: number }` | `201` Created task (`status: "To do"`, `version: 1`) | `400` invalid title/id, `409` duplicate `id`, `503` |
 | `PATCH /tasks/:id` | `{ "status": string, "version": number }` | `200` Updated task (`version + 1`) | `400` invalid status/version, `404` missing task, `409` stale version (`{ error, current }`), `503` |
 | `DELETE /tasks/:id` | — | `204` No Content | `404` missing task, `503` |

@@ -41,6 +41,23 @@ export function createApp(file = "tasks.db") {
     }
   });
 
+  app.get("/tasks/:id", (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(404).json({ error: "Task not found" });
+    }
+
+    try {
+      const row = store.byId.get(id);
+      if (!row) {
+        return res.status(404).json({ error: "Task not found" });
+      }
+      return res.status(200).json(row);
+    } catch (err) {
+      return sendDbError(res, err);
+    }
+  });
+
   app.post("/tasks", (req, res) => {
     const title = typeof req.body?.title === "string" ? req.body.title.trim() : "";
     if (!title) {

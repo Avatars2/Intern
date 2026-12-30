@@ -186,10 +186,10 @@ export default function App() {
     <main className="board-shell">
       <header className="board-header">
         <div>
-          <p className="eyebrow">Full Stack • Day 002 • Durable SQLite &amp; Versioning</p>
+          <p className="eyebrow">Full Stack • Day 003 • Request &amp; Response Routes</p>
           <h1 className="board-title">Task Board</h1>
           <p className="board-subtitle">
-            Backed by SQLite WAL + STRICT tables with optimistic version guards to stop lost updates.
+            Trace tasks across list, detail, create and status routes; duplicate titles remain separate by ID.
           </p>
         </div>
 

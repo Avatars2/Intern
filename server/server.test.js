@@ -33,6 +33,17 @@ test("API test plan: persistence, optimistic version conflicts (409), duplicate 
     const t1 = await r1.json();
     assert.equal(t1.version, 1);
 
+    // Detail lookup identifies the exact row, even when titles are duplicated
+    const rDetail = await fetch(`${baseUrl}/tasks/${t1.id}`);
+    assert.equal(rDetail.status, 200);
+    const detail = await rDetail.json();
+    assert.equal(detail.id, t1.id);
+    assert.equal(detail.title, "Draft landing page");
+
+    const rMissingDetail = await fetch(`${baseUrl}/tasks/999999`);
+    assert.equal(rMissingDetail.status, 404);
+    assert.equal((await rMissingDetail.json()).error, "Task not found");
+
     const r2 = await fetch(`${baseUrl}/tasks`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
