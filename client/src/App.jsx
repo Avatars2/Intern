@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 const STATES = ["To do", "In progress", "Done"];
 const SAMPLE_TITLES = ["Draft landing page", "Review copy", "Draft landing page"];
@@ -27,25 +27,56 @@ export default function App() {
   const [submitting, setSubmitting] = useState(false);
   const [savingId, setSavingId] = useState(null);
   const [error, setError] = useState("");
+  const [loadError, setLoadError] = useState("");
   const [failedRetry, setFailedRetry] = useState(null);
   const [conflict, setConflict] = useState(null);
+  const loadControllerRef = useRef(null);
+  const loadRequestRef = useRef(0);
 
   async function loadTasks() {
+    const requestId = ++loadRequestRef.current;
+
+    if (loadControllerRef.current) {
+      loadControllerRef.current.abort();
+    }
+
+    const controller = new AbortController();
+    loadControllerRef.current = controller;
+
     setLoading(true);
+    setLoadError("");
+
     try {
-      const res = await fetch("/tasks");
-      if (!res.ok) throw new Error(`Load failed (${res.status})`);
-      setTasks(await res.json());
-      setError("");
+      const res = await fetch("/tasks", { signal: controller.signal });
+      if (!res.ok) throw new Error(`Could not load tasks (${res.status})`);
+
+      const nextTasks = await res.json();
+
+      if (requestId === loadRequestRef.current) {
+        setTasks(nextTasks);
+        setLoadError("");
+      }
     } catch (err) {
-      setError(err.message);
+      if (err.name === "AbortError") return;
+
+      if (requestId === loadRequestRef.current) {
+        setLoadError(err.message);
+      }
     } finally {
-      setLoading(false);
+      if (requestId === loadRequestRef.current) {
+        setLoading(false);
+        loadControllerRef.current = null;
+      }
     }
   }
 
   useEffect(() => {
     loadTasks();
+
+    return () => {
+      loadRequestRef.current += 1;
+      loadControllerRef.current?.abort();
+    };
   }, []);
 
   async function handleAdd(e) {
@@ -186,10 +217,10 @@ export default function App() {
     <main className="board-shell">
       <header className="board-header">
         <div>
-          <p className="eyebrow">Full Stack • Day 003 • Request &amp; Response Routes</p>
+          <p className="eyebrow">Full Stack • Day 004 • Screen States &amp; Recovery</p>
           <h1 className="board-title">Task Board</h1>
           <p className="board-subtitle">
-            Trace tasks across list, detail, create and status routes; duplicate titles remain separate by ID.
+            Loading, empty and failed API states use saved task IDs to keep results reliable.
           </p>
         </div>
 
@@ -257,6 +288,23 @@ export default function App() {
           </button>
         ))}
       </div>
+
+      {loadError && (
+        <section className="load-error-banner" role="alert" aria-live="assertive">
+          <div>
+            <strong>Could not load tasks</strong>
+            <p>{loadError}</p>
+          </div>
+          <button
+            className="btn btn-primary"
+            type="button"
+            onClick={loadTasks}
+            disabled={loading}
+          >
+            {loading ? "Retrying..." : "Retry"}
+          </button>
+        </section>
+      )}
 
       {conflict && (
         <section className="conflict-banner" role="alert" aria-live="assertive">
@@ -332,7 +380,7 @@ export default function App() {
         </div>
       )}
 
-      {loading ? (
+      {loadError ? null : loading ? (
         <div className="empty-state">Loading tasks from SQLite...</div>
       ) : visibleTasks.length === 0 ? (
         <div className="empty-state">

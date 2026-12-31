@@ -453,6 +453,24 @@ body {
   margin-top: 0.9rem;
 }
 
+.load-error-banner {
+  background: var(--danger-bg);
+  border: 1px solid var(--danger-border);
+  color: var(--danger-text);
+  border-radius: 14px;
+  padding: 1rem 1.1rem;
+  margin-bottom: 1.25rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.load-error-banner p {
+  margin: 0.25rem 0 0;
+  font-size: 0.9rem;
+}
+
 @media (max-width: 640px) {
   .stats-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
