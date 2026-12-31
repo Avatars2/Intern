@@ -1,6 +1,31 @@
-# Task Board — Day 003 (Full Stack)
+# Task Board — Day 004 (Full Stack)
 
 A full-stack Task Board backed by **SQLite** (`node:sqlite`), **Express**, and **React + Vite**. It persists tasks durably on disk using WAL mode, `STRICT` tables, `CHECK` constraints, prepared statements, and optimistic version-based concurrency control (`version`) to prevent lost updates across tabs.
+
+## Day 004 — Screen States and Recovery
+
+The React board distinguishes the following states:
+
+- **Loading:** shown while `GET /tasks` is pending.
+- **Empty:** shown when the API succeeds and returns no tasks.
+- **Three tasks:** cards show the saved task ID, title, status, creation time, and optimistic version.
+- **API unavailable:** shown when the first load or a later refresh fails.
+- **Retry:** calls `loadTasks()` again without refreshing the browser page.
+
+The load request also uses an `AbortController` and request ID. A newer refresh aborts or supersedes an older request, preventing an old response from replacing the newest task list.
+
+For duplicate titles, the saved SQLite `id` is the only task identity. Sorting or reversing the cards does not change task identity.
+
+### Recovery Check
+
+1. Stop the Express server.
+2. Reload or retry the React view.
+3. Confirm the “Could not load tasks” state and **Retry** button appear.
+4. Restart Express with `npm start` in `server/`.
+5. Click **Retry**.
+6. Confirm the saved tasks return without a full browser refresh.
+
+Evidence for this check is stored in `info/` as screenshots and `info/Full-Stack-D004-Yuvraj.pdf`.
 
 ---
 
@@ -50,8 +75,8 @@ CREATE TABLE IF NOT EXISTS tasks (
 │   ├── package.json
 │   ├── vite.config.js        # Proxies /tasks -> http://localhost:3001
 │   └── src/
-│       ├── App.jsx           # Board UI, filters, ordering, 409 conflict banner
-│       ├── index.css
+│       ├── App.jsx           # Board UI, screen states, retry, filters, ordering, 409 conflicts
+│       ├── index.css         # Loading, empty, error, task, and retry styles
 │       └── main.jsx
 ├── server/
 │   ├── contract.js           # Allowed STATES and reference task helpers
