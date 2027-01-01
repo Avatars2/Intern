@@ -379,6 +379,13 @@ body {
   word-break: break-word;
 }
 
+.task-label {
+  flex: 0 0 100%;
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
 .task-meta {
   margin-top: 0.25rem;
   font-size: 0.78rem;
@@ -469,6 +476,18 @@ body {
 .load-error-banner p {
   margin: 0.25rem 0 0;
   font-size: 0.9rem;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 
 @media (max-width: 640px) {

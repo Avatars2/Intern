@@ -32,6 +32,7 @@ export default function App() {
   const [conflict, setConflict] = useState(null);
   const loadControllerRef = useRef(null);
   const loadRequestRef = useRef(0);
+  const submitLockRef = useRef(false);
 
   async function loadTasks() {
     const requestId = ++loadRequestRef.current;
@@ -81,21 +82,43 @@ export default function App() {
 
   async function handleAdd(e) {
     e.preventDefault();
+
+    const cleanTitle = title.trim();
+    if (!cleanTitle) {
+      setError("Title is required. Enter a title, not just spaces.");
+      return;
+    }
+
+    if (submitLockRef.current) return;
+
+    submitLockRef.current = true;
     setError("");
     setSubmitting(true);
+
+    const idempotencyKey = crypto.randomUUID();
+
     try {
       const res = await fetch("/tasks", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title }),
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": idempotencyKey,
+        },
+        body: JSON.stringify({ title: cleanTitle }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || `Error ${res.status}`);
-      setTasks((prev) => [...prev, data]);
+
+      setTasks((prev) => {
+        if (prev.some((task) => task.id === data.id)) return prev;
+        return [...prev, data];
+      });
       setTitle("");
     } catch (err) {
-      setError(err.message);
+      setError(`Could not save the task: ${err.message}. Your draft was kept.`);
+      await loadTasks();
     } finally {
+      submitLockRef.current = false;
       setSubmitting(false);
     }
   }
@@ -217,10 +240,10 @@ export default function App() {
     <main className="board-shell">
       <header className="board-header">
         <div>
-          <p className="eyebrow">Full Stack • Day 004 • Screen States &amp; Recovery</p>
+          <p className="eyebrow">Full Stack • Day 005 • Pending Saves</p>
           <h1 className="board-title">Task Board</h1>
           <p className="board-subtitle">
-            Loading, empty and failed API states use saved task IDs to keep results reliable.
+            Saves wait for the server response, then use the stored task ID to keep cards reliable.
           </p>
         </div>
 
@@ -251,14 +274,22 @@ export default function App() {
         </div>
       </section>
 
-      <form className="composer-card" onSubmit={handleAdd}>
+      <form className="composer-card" onSubmit={handleAdd} aria-busy={submitting}>
+        <label className="task-label" htmlFor="task-title">
+          Task title
+        </label>
         <input
+          id="task-title"
           className="task-input"
           value={title}
           onChange={(e) => setTitle(e.target.value)}
           placeholder="Enter a task title (e.g. Draft landing page)"
           disabled={submitting}
+          aria-describedby="task-title-help"
         />
+        <span id="task-title-help" className="visually-hidden">
+          Titles containing only spaces cannot be saved.
+        </span>
         <button className="btn btn-primary" type="submit" disabled={submitting}>
           {submitting ? "Adding..." : "+ Add Task"}
         </button>

@@ -28,6 +28,7 @@ export function createApp(file = "tasks.db") {
   const store = openStore(file);
 
   const app = express();
+  const completedSaves = new Map();
   app.locals.db = store.db;
   app.locals.store = store;
   app.use(express.json());
@@ -73,6 +74,12 @@ export function createApp(file = "tasks.db") {
     const status = "To do";
     const createdAt = new Date().toISOString();
 
+    const idempotencyKey = req.get("Idempotency-Key")?.trim();
+    if (idempotencyKey && !hasExplicitId) {
+      const saved = completedSaves.get(idempotencyKey);
+      if (saved) return res.status(201).json(saved);
+    }
+
     try {
       if (hasExplicitId) {
         store.add.run(explicitId, title, status, createdAt);
@@ -81,6 +88,7 @@ export function createApp(file = "tasks.db") {
       }
 
       const row = store.create.get(title, status, createdAt);
+      if (idempotencyKey) completedSaves.set(idempotencyKey, row);
       return res.status(201).json(row);
     } catch (err) {
       if (err?.errcode === 1555) {

@@ -1,172 +1,206 @@
-# Task Board — Day 004 (Full Stack)
+# Task Board — Day 005 (Full Stack)
 
-A full-stack Task Board backed by **SQLite** (`node:sqlite`), **Express**, and **React + Vite**. It persists tasks durably on disk using WAL mode, `STRICT` tables, `CHECK` constraints, prepared statements, and optimistic version-based concurrency control (`version`) to prevent lost updates across tabs.
+A persisted task board built with **Node.js 24**, **Express**, **SQLite**, and **React + Vite**. Day 5 adds reliable pending-save behavior: titles are validated, submissions are locked, retries use an idempotency key, and cards are created only from the saved server response.
 
-## Day 004 — Screen States and Recovery
+## Day 5 Objective
 
-The React board distinguishes the following states:
+Build a labeled task form that waits for a successful save, rejects whitespace-only titles, and prevents duplicate submissions. Verify that a valid task remains after refresh and that a delayed or repeated submission creates only one SQLite row and card.
 
-- **Loading:** shown while `GET /tasks` is pending.
-- **Empty:** shown when the API succeeds and returns no tasks.
-- **Three tasks:** cards show the saved task ID, title, status, creation time, and optimistic version.
-- **API unavailable:** shown when the first load or a later refresh fails.
-- **Retry:** calls `loadTasks()` again without refreshing the browser page.
+## Current Features
 
-The load request also uses an `AbortController` and request ID. A newer refresh aborts or supersedes an older request, preventing an old response from replacing the newest task list.
+- Loading, empty, API failure, retry, filter, reverse, create, update, and delete states
+- Saved SQLite IDs as identity, even when task titles are duplicated
+- Optimistic version locking for status updates
+- Whitespace-only title validation in React and the API
+- Submission locking and an `Idempotency-Key` for pending saves
+- Saved-server-response cards instead of temporary UI IDs
 
-For duplicate titles, the saved SQLite `id` is the only task identity. Sorting or reversing the cards does not change task identity.
+## Pending-Save Implementation
 
-### Recovery Check
+The add-task form in `client/src/App.jsx`:
 
-1. Stop the Express server.
-2. Reload or retry the React view.
-3. Confirm the “Could not load tasks” state and **Retry** button appear.
-4. Restart Express with `npm start` in `server/`.
-5. Click **Retry**.
-6. Confirm the saved tasks return without a full browser refresh.
+1. Trims the entered title and rejects an empty or whitespace-only value.
+2. Locks synchronously before starting `POST /tasks`.
+3. Disables the input and submit control while the request is pending.
+4. Generates an idempotency key for the save attempt.
+5. Adds only the task object returned with HTTP `201`.
+6. Clears the draft after success or reloads the board after failure.
 
-Evidence for this check is stored in `info/` as screenshots and `info/Full-Stack-D004-Yuvraj.pdf`.
+The API in `server/server.js` validates the title and accepts `Idempotency-Key`. Repeated POST requests using the same key return the original saved task without creating another SQLite row.
 
----
+## Verification Steps
 
-## Tech Stack & Runtime
+### Automated
 
-- **Node.js**: `>=24.16.0` (required by [`server/package.json`](server/package.json) for `node:sqlite` and the NUL-byte `TEXT` fix; verified with `v26.15.1` via `node -v`)
-- **Backend (`server/`)**: Express `^4.21.2`, built-in `node:sqlite` (`DatabaseSync`), built-in `node:test`
-- **Frontend (`client/`)**: React `^19.0.0`, Vite `^6.0.0`
+```bash
+cd server
+npm test
 
----
-
-## SQLite Persistence & Settings
-
-Configured in [`server/store.js`](server/store.js) (`openStore`):
-
-| Setting / Feature | Value | Notes |
-| --- | --- | --- |
-| **Journal Mode** | `WAL` (`PRAGMA journal_mode = WAL`) | Allows concurrent readers while a writer appends to `-wal` |
-| **Synchronous Mode** | `NORMAL` (`PRAGMA synchronous = NORMAL`) | Faster commits in WAL mode without database corruption on crash (vs. `FULL`) |
-| **Busy Timeout** | `2000` ms (`PRAGMA busy_timeout = 2000`) | Waits up to 2s on lock contention before returning `SQLITE_BUSY` |
-| **Schema Strictness** | `STRICT` table + `CHECK` constraints | Enforces types, non-blank `title`, and valid `status` in SQLite |
-| **Migration** | `PRAGMA user_version = 1` | Automatically adds `version` to Day 001 databases inside `BEGIN IMMEDIATE` |
-
-### `tasks` Table Schema
-
-```sql
-CREATE TABLE IF NOT EXISTS tasks (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  title TEXT NOT NULL CHECK (length(trim(title)) > 0),
-  status TEXT NOT NULL CHECK (status IN ('To do', 'In progress', 'Done')),
-  created_at TEXT NOT NULL,
-  version INTEGER NOT NULL DEFAULT 1
-) STRICT;
+cd ../client
+npm run build
 ```
 
-- **Atomic seeding**: `seed()` wraps inserts in `BEGIN IMMEDIATE` / `COMMIT` and executes `ROLLBACK` if any row fails validation.
-- **Optimistic locking**: `PATCH /tasks/:id` runs `UPDATE tasks SET status = ?, version = version + 1 WHERE id = ? AND version = ?`. If `changes === 0`, the server checks whether the row is missing (`404`) or moved to a newer version (`409` with the current row).
+Expected: 10 backend tests pass and the React production build succeeds.
+
+### Manual — Core Check
+
+1. Enter several spaces in **Task title** and submit.
+2. Confirm HTTP `400`, no card, and no SQLite row.
+3. Enter `Draft landing page` and submit once.
+4. Confirm HTTP `201`, one card, and one row with a SQLite ID.
+5. Refresh the browser.
+6. Confirm the valid task appears once.
+
+### Manual — Delayed Double Submit
+
+1. Start or configure a two-second delay for the valid save.
+2. Enter `Draft landing page` and submit twice with Enter.
+3. Confirm one visible card and one new database row.
+4. Refresh and confirm the same task ID and card remain.
+
+### Independent Checks
+
+- Add two tasks with the title `Review copy`; compare their IDs and creation times.
+- Test a timeout after the server commits: refresh and reconcile with `GET /tasks`.
+- Test one failed validation and one successful retry on a separate local copy.
+- Review Day 4 behavior to confirm loading, empty, retry, filtering, reversing, and saved-ID rendering still work.
+
+## Evidence to Record
+
+Capture and save the following:
+
+- Screenshot of whitespace validation.
+- Screenshot of the pending **Adding...** state.
+- Browser Network evidence for `POST /tasks` and HTTP `201`.
+- Screenshot of one card after refresh.
+- SQLite output for `Draft landing page`.
+- `npm test` output showing 10 passing tests.
+- `npm run build` output showing a successful build.
+
+Example SQLite evidence:
+
+```text
+id: <unique integer>
+title: Draft landing page
+status: To do
+version: 1
+```
+
+Store evidence in `info/` and use:
+
+```text
+Full-Stack-D005-<YourName>.pdf
+```
 
 ---
+
+## Tech Stack
+
+- **Runtime:** Node.js 24+
+- **Backend:** Express 4 and built-in `node:sqlite`
+- **Frontend:** React 19 and Vite 6
+- **Storage:** SQLite with WAL, `STRICT`, `CHECK`, and prepared statements
+- **Tests:** Node built-in test runner
 
 ## Project Structure
 
 ```text
 .
 ├── client/
-│   ├── index.html
-│   ├── package.json
-│   ├── vite.config.js        # Proxies /tasks -> http://localhost:3001
-│   └── src/
-│       ├── App.jsx           # Board UI, screen states, retry, filters, ordering, 409 conflicts
-│       ├── index.css         # Loading, empty, error, task, and retry styles
-│       └── main.jsx
+│   ├── src/App.jsx       # Board UI and pending-save behavior
+│   ├── src/index.css     # Board and form styles
+│   └── package.json
 ├── server/
-│   ├── contract.js           # Allowed STATES and reference task helpers
-│   ├── contract.test.js      # Contract unit tests
-│   ├── package.json
-│   ├── server.js             # Express app & REST endpoints
-│   ├── server.test.js        # API integration tests (incl. 409 & 503 SQLITE_BUSY)
-│   ├── start.js              # Binds Express API to 127.0.0.1:3001
-│   ├── store.js              # SQLite store, WAL/NORMAL setup, migration, seed()
-│   └── store.test.js         # Store, rollback, constraint, and migration tests
-├── .gitignore
+│   ├── server.js         # Express API
+│   ├── store.js          # SQLite store
+│   ├── server.test.js    # API and idempotency tests
+│   └── package.json
+├── info/                 # Screenshots and submission evidence
 └── README.md
 ```
 
----
+## Running the Project
 
-## Installation
-
-```bash
-cd server && npm install
-cd ../client && npm install
-```
-
----
-
-## Running the Application
-
-Start the backend and frontend in two separate terminals:
-
-**Terminal 1 — Backend API (`http://127.0.0.1:3001`):**
+Start the backend:
 
 ```bash
 cd server
+npm install
 npm start
-# or: node start.js
 ```
 
-**Terminal 2 — Frontend Vite Dev Server (proxies `/tasks` to port `3001`):**
+Start the frontend in another terminal:
 
 ```bash
 cd client
+npm install
 npm run dev
 ```
 
-To create or preview a production frontend build:
+Open the Vite URL displayed in the terminal. The frontend proxies `/tasks` to `http://localhost:3001`.
 
-```bash
-cd client
-npm run build
-npm run preview
+## API Reference
+
+| Method | Path | Purpose | Success | Errors |
+|---|---|---|---|---|
+| `GET` | `/tasks` | List saved tasks | `200` | `503`, `500` |
+| `GET` | `/tasks/:id` | Find one task by SQLite ID | `200` | `404`, `503` |
+| `POST` | `/tasks` | Create a task | `201` | `400`, `409`, `503` |
+| `PATCH` | `/tasks/:id` | Change status using a version | `200` | `400`, `404`, `409`, `503` |
+| `DELETE` | `/tasks/:id` | Delete a task | `204` | `404`, `503` |
+
+POST body:
+
+```json
+{"title":"Draft landing page"}
 ```
 
----
+Optional header:
 
-## Running Tests
+```text
+Idempotency-Key: <unique-save-key>
+```
 
-Run the backend unit and API integration test suite from `server/`:
+Repeated POST requests with the same key return the original saved task without adding another row.
+
+## Testing
 
 ```bash
 cd server
 npm test
-# or: node --test
 ```
 
-Test coverage across the 3 test files (9 tests total):
-- [`server/contract.test.js`](server/contract.test.js) — immutable status transition and input validation
-- [`server/store.test.js`](server/store.test.js) — transactional seeding & restart persistence, rollback on invalid row, duplicate primary key (`errcode 1555`) & stale version guard, `STRICT`/`CHECK` constraints, Day 001 -> Day 002 schema migration
-- [`server/server.test.js`](server/server.test.js) — `POST`/`GET`/`PATCH`/`DELETE` persistence across server restarts, duplicate ID & stale version `409` responses, validation (`400`/`404`), and `503` with `Retry-After: 1` on `SQLITE_BUSY`
+Coverage includes persistence, blank-title validation, duplicate IDs, stale versions, WAL/database recovery, idempotent repeated POST requests, and SQLite busy failures.
 
----
+Build the frontend:
 
-## API Reference
-
-| Method & Path | Request Body | Success | Error Responses |
-| --- | --- | --- | --- |
-| `GET /tasks` | — | `200` Task array (`ORDER BY id ASC`) | `503` (`SQLITE_BUSY`), `500` |
-| `GET /tasks/:id` | — | `200` Exact task by stored ID | `404` missing task, `503` |
-| `POST /tasks` | `{ "title": string, "id"?: number }` | `201` Created task (`status: "To do"`, `version: 1`) | `400` invalid title/id, `409` duplicate `id`, `503` |
-| `PATCH /tasks/:id` | `{ "status": string, "version": number }` | `200` Updated task (`version + 1`) | `400` invalid status/version, `404` missing task, `409` stale version (`{ error, current }`), `503` |
-| `DELETE /tasks/:id` | — | `204` No Content | `404` missing task, `503` |
-
----
+```bash
+cd client
+npm run build
+```
 
 ## Clean Database Reset
 
-Database files (`tasks.db`, `tasks.db-wal`, `tasks.db-shm`) are excluded from Git via [`.gitignore`](.gitignore). To reset to an empty database:
+Stop the backend, then remove the SQLite files:
 
-1. Stop the backend server (`Ctrl+C`).
-2. Remove the SQLite files inside `server/`:
-   ```bash
-   rm -f server/tasks.db server/tasks.db-wal server/tasks.db-shm
-   ```
-3. Restart the backend (`cd server && node start.js`) to recreate a fresh `tasks.db`.
+```bash
+rm -f server/tasks.db server/tasks.db-wal server/tasks.db-shm
+```
+
+Restart `npm start` in `server/` to create a fresh database.
+
+## Submission Package
+
+Submit:
+
+- Changed files under `client/src/` and `server/`.
+- The sample task `Draft landing page`.
+- UI and browser Network screenshots.
+- SQLite row evidence.
+- Automated test and build output.
+
+Save the report as:
+
+```text
+Full-Stack-D005-<YourName>.pdf
+```

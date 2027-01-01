@@ -146,6 +146,45 @@ test("API test plan: persistence, optimistic version conflicts (409), duplicate 
   }
 });
 
+test("Repeated POST with the same idempotency key creates only one row", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "task-idempotent-"));
+  const dbFile = path.join(dir, "tasks.db");
+  const app = createApp(dbFile);
+  const { server, baseUrl } = await listenTemp(app);
+
+  try {
+    const headers = {
+      "Content-Type": "application/json",
+      "Idempotency-Key": "day-5-pending-save",
+    };
+
+    const first = await fetch(`${baseUrl}/tasks`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ title: "Draft landing page" }),
+    });
+    assert.equal(first.status, 201);
+    const created = await first.json();
+
+    const second = await fetch(`${baseUrl}/tasks`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ title: "Draft landing page" }),
+    });
+    assert.equal(second.status, 201);
+    const repeated = await second.json();
+
+    assert.equal(repeated.id, created.id);
+
+    const list = await (await fetch(`${baseUrl}/tasks`)).json();
+    assert.equal(list.length, 1);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    app.locals.db.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("API returns 503 with Retry-After when writer lock hits SQLITE_BUSY", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "task-busy-"));
   const dbFile = path.join(dir, "tasks.db");
